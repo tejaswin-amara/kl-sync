@@ -14,6 +14,12 @@ jobs:
     permissions:
       contents: write
 
+    env:
+      KL_SYNC_DEMO_MODE: 'true'
+      KL_SYNC_AI_MODE: 'offline'
+      SESSION_SECRET: 'ci-secret-key-testing-minimum-32-bytes-long'
+      NODE_ENV: 'test'
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,16 +36,40 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run TypeScript Typecheck
+        run: npm run typecheck
+
+      - name: Run Security Audit
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm audit --audit-level=moderate
+
+      - name: Run Unit & Integration Tests
+        run: npm test
+
+      - name: Run API Boundary Tests
+        run: npm run test:api
+
+      - name: Run Agent-as-Judge AI Evaluation
+        run: npm run test:ai
+
+      - name: Build Next.js Production Bundle
+        run: npm run build
+        env:
+          NODE_ENV: 'production'
+          SESSION_SECRET: 'ci-secret-key-testing-minimum-32-bytes-long'
+
       - name: Install Playwright Browsers
         run: npm exec -- playwright install --with-deps chromium
 
-      - name: Run full verification
-        run: npm run verify
+      - name: Run Playwright E2E Tests
+        run: npm run test:e2e
         env:
-          KL_SYNC_DEMO_MODE: 'true'
-          KL_SYNC_AI_MODE: 'offline'
-          SESSION_SECRET: 'ci-secret-key-testing-minimum-32-bytes-long'
-          NODE_ENV: 'test'
+          NODE_ENV: 'production'
+          CAP_SECRET: 'ci-cap-secret-key-testing'
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
