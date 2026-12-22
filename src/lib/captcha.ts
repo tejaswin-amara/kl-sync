@@ -1,5 +1,15 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { isDemoModeEnabled } from '@/lib/session';
+import {
+  createHash,
+  createHmac,
+  hkdfSync,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
+import {
+  isDemoModeEnabled,
+  isLocalE2ETestMode,
+  isVercelProduction,
+} from '@/lib/session';
 
 let devCapSecret: string | null = null;
 
@@ -17,34 +27,32 @@ function hasDistributedStore(): boolean {
 }
 
 function canUseLocalReplayStore(): boolean {
-  return (
-    process.env.NODE_ENV !== 'production' ||
-    process.env.KL_SYNC_E2E_TEST_MODE === 'true'
-  );
+  return process.env.NODE_ENV !== 'production' || isLocalE2ETestMode();
 }
 
 export function getCapSecret(): string {
-  const secret =
-    process.env.CAP_SECRET ||
-    process.env.SESSION_SECRET ||
-    process.env.NEXTAUTH_SECRET;
-
-  if (!secret) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error(
-        '[SECURITY FATAL] CAP_SECRET or SESSION_SECRET is required in production.'
-      );
-    }
-    if (!devCapSecret) {
-      devCapSecret = createHash('sha256')
-        .update(Math.random().toString() + Date.now().toString())
-        .digest('hex');
-    }
-    return devCapSecret;
+  const dedicated = process.env.CAP_SECRET;
+  if (dedicated) {
+    if (dedicated.length >= 16) return dedicated;
+    return createHash('sha256').update(dedicated).digest('hex');
   }
 
-  if (secret.length >= 16) return secret;
-  return createHash('sha256').update(secret).digest('hex');
+  const fallback = process.env.SESSION_SECRET || process.env.NEXTAUTH_SECRET;
+  if (fallback) {
+    return Buffer.from(
+      hkdfSync('sha256', fallback, Buffer.alloc(0), 'kl-sync:cap-hmac:v1', 32)
+    ).toString('hex');
+  }
+
+  if (process.env.NODE_ENV === 'production' || isVercelProduction()) {
+    throw new Error(
+      '[SECURITY FATAL] CAP_SECRET or SESSION_SECRET is required in production.'
+    );
+  }
+  if (!devCapSecret) {
+    devCapSecret = randomBytes(32).toString('hex');
+  }
+  return devCapSecret;
 }
 
 function cleanExpired(): void {

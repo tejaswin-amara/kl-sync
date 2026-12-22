@@ -15,7 +15,7 @@ import { DEMO_SESSION } from '@/lib/fixtures';
 export const dynamic = 'force-dynamic';
 
 interface ChatMessageInput {
-  role: 'user' | 'assistant' | 'system';
+  role: 'user' | 'assistant';
   content: string;
 }
 
@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
     const validMessages = messages.every(
       (message) =>
         message &&
-        ['user', 'assistant', 'system'].includes(message.role) &&
+        ['user', 'assistant'].includes(message.role) &&
         typeof message.content === 'string' &&
         message.content.length > 0 &&
         message.content.length <= 8_000
@@ -115,14 +115,10 @@ export async function POST(request: NextRequest) {
       try {
         session = await decodeSession(sessionToken);
       } catch {
-        if (demoMode) {
-          session = DEMO_SESSION;
-        } else {
-          return NextResponse.json(
-            { success: false, error: 'Session expired. Please sign in again.' },
-            { status: 401 }
-          );
-        }
+        return NextResponse.json(
+          { success: false, error: 'Session expired. Please sign in again.' },
+          { status: 401 }
+        );
       }
     }
 

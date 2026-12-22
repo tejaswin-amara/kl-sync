@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
+import Script from 'next/script';
 import { Inter, Outfit } from 'next/font/google';
 import './globals.css';
 import { ToastProvider } from '@/components/ui/toast';
@@ -37,11 +39,13 @@ export const viewport: Viewport = {
   themeColor: '#0b0f14',
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const rawNonce = (await headers()).get('x-nonce') ?? '';
+  const nonce = /^[A-Za-z0-9+/=]+$/.test(rawNonce) ? rawNonce : undefined;
   return (
     <html
       lang="en"
@@ -52,6 +56,13 @@ export default function RootLayout({
         <link rel="manifest" href="/manifest.json" />
         <link rel="apple-touch-icon" href="/logo.webp" />
         <meta name="color-scheme" content="dark" />
+        {nonce && (
+          <Script
+            id="cap-nonce-init"
+            nonce={nonce}
+            strategy="beforeInteractive"
+          >{`window.CAP_SCRIPT_NONCE=${JSON.stringify(nonce)};`}</Script>
+        )}
       </head>
       <body
         className="min-h-full flex flex-col font-sans text-foreground bg-background"

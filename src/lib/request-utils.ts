@@ -1,4 +1,7 @@
 import { NextRequest } from 'next/server';
+import { isLocalE2ETestMode } from '@/lib/session';
+
+let warnedUntrustedProxy = false;
 
 /**
  * Resolve ERP authentication only from the server-set HttpOnly cookie.
@@ -114,10 +117,7 @@ export async function checkRateLimitDistributed(
 
   // In production, an unavailable Redis limiter must not silently downgrade
   // brute-force protection to per-instance memory on a serverless platform.
-  if (
-    process.env.NODE_ENV === 'production' &&
-    process.env.KL_SYNC_E2E_TEST_MODE !== 'true'
-  ) {
+  if (process.env.NODE_ENV === 'production' && !isLocalE2ETestMode()) {
     return {
       allowed: false,
       remaining: 0,
@@ -138,6 +138,11 @@ export function getClientIP(request: NextRequest): string {
     if (xff) return xff.split(',')[0].trim().slice(0, 128) || 'unknown';
     const realIp = request.headers.get('x-real-ip');
     if (realIp) return realIp.trim().slice(0, 128) || 'unknown';
+  } else if (process.env.NODE_ENV === 'production' && !warnedUntrustedProxy) {
+    warnedUntrustedProxy = true;
+    console.warn(
+      '[RATE_LIMIT] TRUST_PROXY_HEADERS is not enabled in self-hosted production; all clients share key "unknown".'
+    );
   }
 
   return 'unknown';

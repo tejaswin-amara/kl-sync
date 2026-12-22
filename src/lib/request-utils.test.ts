@@ -77,3 +77,36 @@ test('production distributed rate limiting fails closed when Redis is unconfigur
     else env.UPSTASH_REDIS_REST_TOKEN = previousToken;
   }
 });
+
+test('Vercel production rate limiting fails closed even if KL_SYNC_E2E_TEST_MODE is true', async () => {
+  const prevVercelEnv = env.VERCEL_ENV;
+  const prevNodeEnv = env.NODE_ENV;
+  const prevE2E = env.KL_SYNC_E2E_TEST_MODE;
+  const prevUrl = env.UPSTASH_REDIS_REST_URL;
+  const prevToken = env.UPSTASH_REDIS_REST_TOKEN;
+  try {
+    env.VERCEL_ENV = 'production';
+    env.NODE_ENV = 'production';
+    env.KL_SYNC_E2E_TEST_MODE = 'true';
+    delete env.UPSTASH_REDIS_REST_URL;
+    delete env.UPSTASH_REDIS_REST_TOKEN;
+    const result = await checkRateLimitDistributed(
+      `vercel-prod-rl-${Date.now()}`,
+      5,
+      10_000
+    );
+    assert.equal(result.allowed, false);
+    assert.equal(result.remaining, 0);
+  } finally {
+    if (prevVercelEnv === undefined) delete env.VERCEL_ENV;
+    else env.VERCEL_ENV = prevVercelEnv;
+    if (prevNodeEnv === undefined) delete env.NODE_ENV;
+    else env.NODE_ENV = prevNodeEnv;
+    if (prevE2E === undefined) delete env.KL_SYNC_E2E_TEST_MODE;
+    else env.KL_SYNC_E2E_TEST_MODE = prevE2E;
+    if (prevUrl === undefined) delete env.UPSTASH_REDIS_REST_URL;
+    else env.UPSTASH_REDIS_REST_URL = prevUrl;
+    if (prevToken === undefined) delete env.UPSTASH_REDIS_REST_TOKEN;
+    else env.UPSTASH_REDIS_REST_TOKEN = prevToken;
+  }
+});

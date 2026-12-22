@@ -3,16 +3,14 @@ name: Jules Automation
 on:
   issues:
     types: [labeled]
-  push:
-    branches: [master]
   workflow_dispatch:
 
-permissions: read-all
+permissions: {}
 
 jobs:
   jules:
-    name: Execute Jules Direct Master Automation
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'issues' && github.event.label.name == 'jules') }}
+    name: Execute Jules Automation
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'issues' && github.event.label.name == 'jules') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -46,7 +44,7 @@ jobs:
           SESSION_SECRET: 'jules-secret-key-testing-minimum-32-bytes-long'
 
       - name: Create Pull Request for Jules Updates
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v6.0.0
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # pinned SHA
         with:
           commit-message: 'chore(jules): automated update'
           title: 'chore(jules): automated updates'
