@@ -608,53 +608,53 @@ export function createErpTools(context?: ToolExecutionContext) {
     getAttendance: tool({
       description:
         'Fetch attendance records for the student. Optionally filter by course code or subject title.',
-      parameters: getAttendanceArgsSchema,
+      inputSchema: getAttendanceArgsSchema,
       execute: async (args: z.infer<typeof getAttendanceArgsSchema>) =>
         executeGetAttendance(args, context),
-    } as unknown as Parameters<typeof tool>[0]),
+    }),
     getTimetable: tool({
       description:
         'Fetch class timetable and schedule. Optionally filter by day of the week.',
-      parameters: getTimetableArgsSchema,
+      inputSchema: getTimetableArgsSchema,
       execute: async (args: z.infer<typeof getTimetableArgsSchema>) =>
         executeGetTimetable(args, context),
-    } as unknown as Parameters<typeof tool>[0]),
+    }),
     getMarks: tool({
       description:
         'Fetch internal examination and assignment marks for student courses.',
-      parameters: getMarksArgsSchema,
+      inputSchema: getMarksArgsSchema,
       execute: async (args: z.infer<typeof getMarksArgsSchema>) =>
         executeGetMarks(args, context),
-    } as unknown as Parameters<typeof tool>[0]),
+    }),
     getFeeDetails: tool({
       description:
         'Fetch fee payment details, fee heads, total fee, paid amount, and pending balance.',
-      parameters: getFeeDetailsArgsSchema,
+      inputSchema: getFeeDetailsArgsSchema,
       execute: async (args: z.infer<typeof getFeeDetailsArgsSchema>) =>
         executeGetFeeDetails(args, context),
-    } as unknown as Parameters<typeof tool>[0]),
+    }),
     getStudentProfile: tool({
       description:
         'Fetch student profile details including name, university ID, program, and department.',
-      parameters: getStudentProfileArgsSchema,
+      inputSchema: getStudentProfileArgsSchema,
       execute: async (args: z.infer<typeof getStudentProfileArgsSchema>) =>
         executeGetStudentProfile(args, context),
-    } as unknown as Parameters<typeof tool>[0]),
+    }),
     calculateAttendanceTarget: tool({
       description:
         'Calculate number of additional classes needed to reach target attendance percentage or bunkable classes.',
-      parameters: calculateAttendanceTargetArgsSchema,
+      inputSchema: calculateAttendanceTargetArgsSchema,
       execute: async (
         args: z.infer<typeof calculateAttendanceTargetArgsSchema>
       ) => executeCalculateAttendanceTarget(args),
-    } as unknown as Parameters<typeof tool>[0]),
+    }),
     predictCGPA: tool({
       description:
         'Predict future cumulative GPA (CGPA) based on current CGPA, credits, and expected grades.',
-      parameters: predictCGPAArgsSchema,
+      inputSchema: predictCGPAArgsSchema,
       execute: async (args: z.infer<typeof predictCGPAArgsSchema>) =>
         executePredictCGPA(args),
-    } as unknown as Parameters<typeof tool>[0]),
+    }),
   };
 }
 
