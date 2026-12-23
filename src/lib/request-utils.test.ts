@@ -110,3 +110,38 @@ test('Vercel production rate limiting fails closed even if KL_SYNC_E2E_TEST_MODE
     else env.UPSTASH_REDIS_REST_TOKEN = prevToken;
   }
 });
+
+test('checkRateLimitDistributed delegates to shared Valkey store', async () => {
+  const { resetStoreForTests, setValkeyClientForTests } = await import('./store');
+  const counts = new Map<string, number>();
+  setValkeyClientForTests({
+    async set() {
+      return 'OK';
+    },
+    async getdel() {
+      return null;
+    },
+    defineCommand() {},
+    async rlflxIncr(args: string[]) {
+      const [key] = args;
+      const next = (counts.get(key) ?? 0) + 1;
+      counts.set(key, next);
+      return [next, 10_000];
+    },
+    disconnect() {},
+    on() {
+      return undefined;
+    },
+  } as unknown as Parameters<typeof setValkeyClientForTests>[0]);
+
+  try {
+    const first = await checkRateLimitDistributed('delegated-key', 1, 10_000);
+    assert.equal(first.allowed, true);
+    assert.equal(first.remaining, 0);
+    const second = await checkRateLimitDistributed('delegated-key', 1, 10_000);
+    assert.equal(second.allowed, false);
+    assert.equal(second.remaining, 0);
+  } finally {
+    resetStoreForTests();
+  }
+});

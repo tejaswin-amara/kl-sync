@@ -18,6 +18,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  output: process.env.KL_SYNC_STANDALONE === 'true' ? 'standalone' : undefined,
   serverExternalPackages: ['capjs-core', 'esbuild'],
   async headers() {
     return [

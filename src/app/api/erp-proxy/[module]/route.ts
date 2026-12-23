@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { decodeSession, isDemoModeEnabled, isDemoSession } from '@/lib/session';
 import {
@@ -5,6 +6,7 @@ import {
   checkRateLimitDistributed,
   getClientIP,
 } from '@/lib/request-utils';
+import { storeSetNxPx } from '@/lib/store';
 import {
   fetchAttendanceData,
   fetchTimetableData,
@@ -33,6 +35,12 @@ import {
 
 export const dynamic = 'force-dynamic';
 
+const MAX_PROXY_CACHE_ENTRIES = 500;
+const PROXY_CACHE_TTL_MS = 45_000;
+const ERP_MIN_GAP_MS = 400;
+const DISTRIBUTED_THROTTLE_MAX_WAIT_MS = 2_000;
+const DISTRIBUTED_THROTTLE_POLL_MS = 100;
+
 interface CacheEntry {
   data: unknown;
   timestamp: number;
@@ -42,25 +50,79 @@ const inFlightProxyRequests = new Map<string, Promise<unknown>>();
 const sessionQueues = new Map<string, Promise<unknown>>();
 const lastRequestTime = new Map<string, number>();
 
+function pruneProxyCache(now: number): void {
+  for (const [key, entry] of serverProxyCache) {
+    if (now - entry.timestamp >= PROXY_CACHE_TTL_MS) {
+      serverProxyCache.delete(key);
+    }
+  }
+  while (serverProxyCache.size >= MAX_PROXY_CACHE_ENTRIES) {
+    const oldestKey = serverProxyCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    serverProxyCache.delete(oldestKey);
+  }
+}
+
+function pruneSessionState(now: number): void {
+  for (const [key, timestamp] of lastRequestTime) {
+    if (now - timestamp >= PROXY_CACHE_TTL_MS) {
+      lastRequestTime.delete(key);
+    }
+  }
+  while (lastRequestTime.size >= MAX_PROXY_CACHE_ENTRIES) {
+    const oldestKey = lastRequestTime.keys().next().value;
+    if (oldestKey === undefined) break;
+    lastRequestTime.delete(oldestKey);
+    sessionQueues.delete(oldestKey);
+  }
+  while (sessionQueues.size >= MAX_PROXY_CACHE_ENTRIES) {
+    const oldestKey = sessionQueues.keys().next().value;
+    if (oldestKey === undefined) break;
+    sessionQueues.delete(oldestKey);
+  }
+}
+
+function touchLastRequestTime(sessionKey: string, now: number): void {
+  lastRequestTime.delete(sessionKey);
+  lastRequestTime.set(sessionKey, now);
+}
+
+async function waitForDistributedSlot(sessionKey: string): Promise<void> {
+  const throttleKey = `erp-throttle:${sessionKey}`;
+  const deadline = Date.now() + DISTRIBUTED_THROTTLE_MAX_WAIT_MS;
+  while (Date.now() < deadline) {
+    const acquired = await storeSetNxPx(throttleKey, '1', ERP_MIN_GAP_MS);
+    if (acquired === true || acquired === null) return;
+    await new Promise((r) => setTimeout(r, DISTRIBUTED_THROTTLE_POLL_MS));
+  }
+}
+
 function throttleForSession<T>(
   sessionKey: string,
   fn: () => Promise<T>
 ): Promise<T> {
+  pruneSessionState(Date.now());
   const prev = sessionQueues.get(sessionKey) || Promise.resolve();
   const next = prev.then(async () => {
     const last = lastRequestTime.get(sessionKey) || 0;
     const elapsed = Date.now() - last;
-    const minGap = 400; // Minimum 400ms between outbound ERP calls per session
-    if (elapsed < minGap) {
-      await new Promise((r) => setTimeout(r, minGap - elapsed));
+    if (elapsed < ERP_MIN_GAP_MS) {
+      await new Promise((r) => setTimeout(r, ERP_MIN_GAP_MS - elapsed));
     }
-    lastRequestTime.set(sessionKey, Date.now());
+    await waitForDistributedSlot(sessionKey);
+    touchLastRequestTime(sessionKey, Date.now());
     return fn();
   });
-  sessionQueues.set(
-    sessionKey,
-    next.catch(() => {})
+  const settled = next.then(
+    () => undefined,
+    () => undefined
   );
+  sessionQueues.set(sessionKey, settled);
+  void settled.finally(() => {
+    if (sessionQueues.get(sessionKey) === settled) {
+      sessionQueues.delete(sessionKey);
+    }
+  });
   return next;
 }
 
@@ -77,7 +139,8 @@ async function handleProxy(
 ) {
   try {
     const resolvedParams = await params;
-    const moduleName = resolvedParams.module;
+    const moduleName =
+      resolvedParams.module === 'hostel' ? 'hostels' : resolvedParams.module;
 
     const clientIP = getClientIP(request);
     const rl = await checkRateLimitDistributed(
@@ -415,13 +478,21 @@ async function handleProxy(
         : apiJson(demoResult);
     }
 
-    const sessionKey = sessionValue ? sessionValue.slice(0, 32) : 'anon';
+    const sessionKey = sessionValue
+      ? createHash('sha256').update(sessionValue).digest('hex')
+      : 'anon';
     const cacheKey = `${sessionKey}:${moduleName}:${academicYear || ''}:${semesterId || ''}`;
 
-    // 1. Check server-side memory cache (45s TTL)
+    // 1. Check server-side memory cache (45s TTL, bounded LRU)
+    const now = Date.now();
     const cached = serverProxyCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < 45_000) {
+    if (cached && now - cached.timestamp < PROXY_CACHE_TTL_MS) {
+      serverProxyCache.delete(cacheKey);
+      serverProxyCache.set(cacheKey, cached);
       return apiJson(cached.data);
+    }
+    if (cached) {
+      serverProxyCache.delete(cacheKey);
     }
 
     // 2. Check in-flight deduplication
@@ -445,7 +516,10 @@ async function handleProxy(
         typeof result === 'object' &&
         !(result instanceof NextResponse)
       ) {
-        serverProxyCache.set(cacheKey, { data: result, timestamp: Date.now() });
+        const writeNow = Date.now();
+        pruneProxyCache(writeNow);
+        serverProxyCache.delete(cacheKey);
+        serverProxyCache.set(cacheKey, { data: result, timestamp: writeNow });
       }
     } finally {
       inFlightProxyRequests.delete(cacheKey);
@@ -526,7 +600,6 @@ async function handleProxy(
         success: false,
         error: 'ERP Bad Gateway',
         details:
-          errMessage ||
           'The ERP service could not complete the request. Please try again later.',
       },
       { status: 502 }

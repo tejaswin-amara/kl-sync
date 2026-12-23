@@ -277,3 +277,35 @@ test('getCapSecret derives a domain-separated key from SESSION_SECRET when CAP_S
     else env.SESSION_SECRET = prevSession;
   }
 });
+
+test('verifyCaptchaToken delegates to Cap Standalone when configured and fails closed on error', async () => {
+  const prevUrl = env.CAP_STANDALONE_URL;
+  const prevKey = env.CAP_SITE_KEY;
+  const prevSecret = env.CAP_SITE_SECRET;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    env.CAP_STANDALONE_URL = 'https://cap.example.test';
+    env.CAP_SITE_KEY = 'sitekey1';
+    env.CAP_SITE_SECRET = 'sitesecret1';
+
+    globalThis.fetch = async (input) => {
+      assert.equal(String(input), 'https://cap.example.test/sitekey1/siteverify');
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    };
+    assert.equal(await verifyCaptchaToken('cap-standalone-token'), true);
+
+    globalThis.fetch = async () => {
+      throw new Error('timeout');
+    };
+    assert.equal(await verifyCaptchaToken('cap-standalone-token'), false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevUrl === undefined) delete env.CAP_STANDALONE_URL;
+    else env.CAP_STANDALONE_URL = prevUrl;
+    if (prevKey === undefined) delete env.CAP_SITE_KEY;
+    else env.CAP_SITE_KEY = prevKey;
+    if (prevSecret === undefined) delete env.CAP_SITE_SECRET;
+    else env.CAP_SITE_SECRET = prevSecret;
+  }
+});
