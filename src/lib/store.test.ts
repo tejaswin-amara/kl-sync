@@ -84,7 +84,7 @@ function createFakeValkey(): ValkeyClientLike & {
   return fake;
 }
 
-test('getStoreMode prioritizes valkey over upstash and reports production unconfigured cleanly', () => {
+test('getStoreMode prioritizes explicit VALKEY_URL, then Upstash/KV REST, then REDIS_URL', () => {
   const restore = saveEnv([
     'NODE_ENV',
     'VERCEL',
@@ -94,6 +94,8 @@ test('getStoreMode prioritizes valkey over upstash and reports production unconf
     'REDIS_URL',
     'UPSTASH_REDIS_REST_URL',
     'UPSTASH_REDIS_REST_TOKEN',
+    'KV_REST_API_URL',
+    'KV_REST_API_TOKEN',
   ]);
 
   try {
@@ -102,6 +104,8 @@ test('getStoreMode prioritizes valkey over upstash and reports production unconf
     delete env.REDIS_URL;
     delete env.UPSTASH_REDIS_REST_URL;
     delete env.UPSTASH_REDIS_REST_TOKEN;
+    delete env.KV_REST_API_URL;
+    delete env.KV_REST_API_TOKEN;
     delete env.KL_SYNC_E2E_TEST_MODE;
     env.NODE_ENV = 'test';
     assert.equal(getStoreMode(), 'memory');
@@ -116,11 +120,22 @@ test('getStoreMode prioritizes valkey over upstash and reports production unconf
     assert.equal(getStoreMode(), 'upstash');
     assert.equal(hasDistributedStore(), true);
 
+    // Explicit VALKEY_URL still wins over Upstash REST
     env.VALKEY_URL = 'redis://localhost:6379';
     assert.equal(getStoreMode(), 'valkey');
 
+    // Vercel Marketplace KV_REST_API_* + REDIS_URL prefers stateless Upstash REST
     delete env.VALKEY_URL;
+    delete env.UPSTASH_REDIS_REST_URL;
+    delete env.UPSTASH_REDIS_REST_TOKEN;
+    env.KV_REST_API_URL = 'https://kv.example.test';
+    env.KV_REST_API_TOKEN = 'kv-tok';
     env.REDIS_URL = 'redis://localhost:6379';
+    assert.equal(getStoreMode(), 'upstash');
+
+    // REDIS_URL alone still falls back to valkey/ioredis
+    delete env.KV_REST_API_URL;
+    delete env.KV_REST_API_TOKEN;
     assert.equal(getStoreMode(), 'valkey');
   } finally {
     resetStoreForTests();
