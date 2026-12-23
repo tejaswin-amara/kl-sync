@@ -122,6 +122,31 @@ test('GET /api/erp-proxy/hostel normalizes to hostels in demo mode', async () =>
   assert.strictEqual(json.data[0]['Hostel Name'], 'Tulasi Block');
 });
 
+test('GET /api/erp-proxy serves all demo modules', async () => {
+  const modules = [
+    'timetable?academicYear=2025-2026&semesterId=1&csrfToken=demo_csrf',
+    'marks?academicYear=2025-2026&semesterId=1&csrfToken=demo_csrf',
+    'profile',
+    'fee',
+    'cgpa?academicYear=2025-2026&semesterId=1',
+    'circulars',
+    'hostels',
+    'library',
+    'exam-seating',
+  ];
+
+  for (const modQuery of modules) {
+    const [mod, query] = modQuery.split('?');
+    const req = new NextRequest(
+      `http://localhost/api/erp-proxy/${mod}${query ? `?${query}` : ''}`
+    );
+    const res = await GET(req, { params: Promise.resolve({ module: mod }) });
+    assert.strictEqual(res.status, 200, `Module ${mod} failed with ${res.status}`);
+    const json = await res.json();
+    assert.strictEqual(json.success, true, `Module ${mod} returned success: false`);
+  }
+});
+
 test('POST /api/erp-proxy/attendance sanitizes 502 error details and hashes session throttle key', async () => {
   const { createHash } = await import('node:crypto');
   const { encodeSession } = await import('@/lib/session');

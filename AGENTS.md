@@ -70,8 +70,6 @@ npm run build
 │       └── jules.yml         # Jules Automation Workflow
 ├── scripts/                  # Automated verification & stress testing harnesses
 │   ├── agent-as-judge.ts     # AI Tool execution evaluation
-│   ├── challenger-browser-stress.ts # Deep browser DOM & touch target audit
-│   ├── challenger-icon-stress.ts    # Native SVG icon engine verification
 │   └── e2e-browser-audit.ts         # Multi-route browser navigation audit
 ├── src/
 │   ├── app/                  # Next.js App Router (pages, API routes, layout)
