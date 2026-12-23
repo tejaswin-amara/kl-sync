@@ -10,7 +10,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs",
-    "test:api": "tsx --import ./scripts/test-env.mjs --test src/e2e/tier1-feature-coverage.test.ts src/e2e/tier2-boundary-corner-cases.test.ts src/e2e/tier3-cross-feature-combinations.test.ts src/e2e/tier4-real-world-scenarios.test.ts",
+    "test:api": "tsx --import ./scripts/test-env.mjs --test tests/api-boundaries/tier1-feature-coverage.test.ts tests/api-boundaries/tier2-boundary-corner-cases.test.ts tests/api-boundaries/tier3-cross-feature-combinations.test.ts tests/api-boundaries/tier4-real-world-scenarios.test.ts",
     "verify": "npm audit && npm run typecheck && npm run lint && npm test && npm run test:api && npm run test:ai && npm run build && npm run test:e2e",
     "test:ai": "tsx scripts/agent-as-judge.ts",
     "test:e2e": "playwright test"

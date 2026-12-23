@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 import {
   checkRateLimit,
   checkRateLimitDistributed,
+  getClientIP,
   resolveSessionToken,
 } from './request-utils';
 
@@ -143,5 +144,36 @@ test('checkRateLimitDistributed delegates to shared Valkey store', async () => {
     assert.equal(second.remaining, 0);
   } finally {
     resetStoreForTests();
+  }
+});
+
+test('getClientIP trusts forwarded headers only when explicitly configured', () => {
+  const previousTrust = env.TRUST_PROXY_HEADERS;
+  const previousVercel = env.VERCEL;
+  try {
+    delete env.TRUST_PROXY_HEADERS;
+    delete env.VERCEL;
+
+    const xffReq = new NextRequest('http://localhost/api/ai/chat', {
+      headers: {
+        'x-forwarded-for': '203.0.113.195, 70.41.3.18, 150.172.238.178',
+      },
+    });
+    assert.equal(getClientIP(xffReq), 'unknown');
+
+    env.TRUST_PROXY_HEADERS = 'true';
+    assert.equal(getClientIP(xffReq), '203.0.113.195');
+
+    const realIpReq = new NextRequest('http://localhost/api/ai/chat', {
+      headers: { 'x-real-ip': '198.51.100.42' },
+    });
+    assert.equal(getClientIP(realIpReq), '198.51.100.42');
+
+    assert.equal(getClientIP(new NextRequest('http://localhost/api/ai/chat')), 'unknown');
+  } finally {
+    if (previousTrust === undefined) delete env.TRUST_PROXY_HEADERS;
+    else env.TRUST_PROXY_HEADERS = previousTrust;
+    if (previousVercel === undefined) delete env.VERCEL;
+    else env.VERCEL = previousVercel;
   }
 });

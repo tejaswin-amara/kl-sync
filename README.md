@@ -22,7 +22,7 @@ Welcome to **KL Sync**, the premier source-available **KL University ERP client*
 
 ## Architecture
 
-KL Sync uses a Next.js server-side proxy to orchestrate requests to the legacy KL University ERP. It does not persist student records in an application database. Short-lived Redis entries support distributed rate limiting and one-time CAPTCHA/session replay protection.
+KL Sync uses a Next.js server-side proxy to orchestrate requests to the legacy KL University ERP. It does not persist student records in an application database. Short-lived **Valkey 8** (via `ioredis` and `rate-limiter-flexible`) or Upstash Redis REST entries support distributed rate limiting and one-time CAPTCHA/session replay protection. Health and store readiness are exposed at `GET /api/healthz`.
 
 ```mermaid
 flowchart LR
@@ -94,7 +94,7 @@ KL Sync features 11 comprehensive modules tailored for the modern student experi
 | **Circulars**    | `/dashboard/circulars`  | `bell-icon`     | Official announcements, notifications       |
 | **Hostels**      | `/dashboard/hostels`    | `building-icon` | Room allocation, mess menus                 |
 | **Library**      | `/dashboard/library`    | `book-icon`     | Issued books, due dates, catalog            |
-| **Exam Seating** | `/dashboard/seating`    | `seat-icon`     | Room numbers, seating charts                |
+| **Exam Seating** | `/dashboard/exam-seating` | `seat-icon`     | Room numbers, seating charts                |
 
 ## Security Architecture
 
@@ -103,7 +103,8 @@ Security is built-in by design, utilizing the "Ponytail Philosophy" (zero bloat,
 - **Encrypted session cookies**: ERP session data is encrypted with AES-GCM and returned only in a `HttpOnly; Secure (in production); SameSite=Lax` cookie. Browser JavaScript cannot read the cookie.
 - **Cookie-only authentication**: ERP API routes do not accept session IDs in request bodies, query strings, or custom authentication headers.
 - **CAPTCHA separation**: The university image code is kept in a short-lived HttpOnly session cookie and is consumed once. CapJS browser proof-of-work is a separate challenge and is independently validated.
-- **Replay/rate-limit controls**: Redis stores only hashed, short-lived CAPTCHA/session replay keys and rate-limit counters. Production fails closed when Redis is missing or unavailable; local development uses in-memory fallbacks.
+- **Replay/rate-limit controls**: Valkey 8 (or Upstash Redis REST fallback) stores only hashed, short-lived CAPTCHA/session replay keys and rate-limit counters. Production fails closed when no distributed store is configured or available; local development uses in-memory fallbacks.
+- **Health endpoint**: `GET /api/healthz` returns `{ status, store, uptimeSec }` with `Cache-Control: no-store` (`200` when `valkey`, `upstash`, or dev `memory` is active; `503 degraded` when unconfigured in production).
 - **SSRF protection**: Strict URL parsing and whitelisting at the proxy layer prevent Server-Side Request Forgery.
 - **No student database**: KL Sync does not persist student records in an application database.
 
@@ -115,7 +116,7 @@ The login page uses two independent checks:
 1. **University image security code**: KL Sync fetches the ERP image and keeps the encrypted ERP challenge session in a short-lived, HttpOnly cookie. The challenge can be used for one login attempt only. Enter the code manually or use the optional [KLU ERP Auto-Fill extension](https://github.com/tejaswin-amara/klu-erp-autofill), which performs local on-device recognition and fills the field for review. It does not submit the form.
 2. **CapJS browser verification**: The visible widget obtains a proof-of-work challenge from `/api/captcha/challenge` and redeems it through `/api/captcha/redeem`. The resulting short-lived proof is validated separately by the login API.
 
-Neither CAPTCHA answer nor ERP session identifier is returned to browser JavaScript. A failed or expired challenge requires a fresh image and a fresh browser proof. In production, configure Upstash Redis before deployment; the app rejects protected requests rather than silently using per-instance in-memory replay controls.
+Neither CAPTCHA answer nor ERP session identifier is returned to browser JavaScript. A failed or expired challenge requires a fresh image and a fresh browser proof. In production, configure `VALKEY_URL` (Valkey 8) or Upstash Redis before deployment; the app rejects protected requests rather than silently using per-instance in-memory replay controls.
 
 ## Environment Variables
 
@@ -123,9 +124,12 @@ Neither CAPTCHA answer nor ERP session identifier is returned to browser JavaScr
 | --------------------- | ------------------------------------------------ | -------------------------- |
 | `SESSION_SECRET` | 32-byte or longer secret for AES-GCM ERP session encryption | **Required** in production |
 | `CAP_SECRET` | Separate secret for CapJS challenge signing; falls back to `SESSION_SECRET` when unset | Recommended |
-| `UPSTASH_REDIS_REST_URL` | Upstash Redis REST endpoint for CAPTCHA replay protection and distributed rate limiting | **Required** in production |
-| `UPSTASH_REDIS_REST_TOKEN` | Upstash Redis REST bearer token | **Required** in production |
+| `VALKEY_URL` | Valkey 8 / Redis connection URL for CAPTCHA replay protection and distributed rate limiting | **Required** in production (or Upstash) |
+| `UPSTASH_REDIS_REST_URL` | Upstash Redis REST endpoint fallback when `VALKEY_URL` is unset | Optional / serverless alternative |
+| `UPSTASH_REDIS_REST_TOKEN` | Upstash Redis REST bearer token | Required when using Upstash |
 | `OPENAI_API_KEY` | Key for the AI Copilot features | Optional |
+| `LLM_BASE_URL` | Base URL for OpenAI-compatible providers (`@ai-sdk/openai-compatible`, e.g., LiteLLM, Ollama, vLLM) | Optional |
+| `LLM_API_KEY` | API key for the OpenAI-compatible provider | Optional |
 | `TRUST_PROXY_HEADERS` | Trust forwarded client IP headers outside Vercel | Optional |
 
 ## Quality Gates
@@ -151,16 +155,15 @@ Guided by the "Ponytail Philosophy", we prioritize zero-dependency standard libr
 | **Icons**          | Native zero-runtime SVG engine | lucide-react / heroicons | 57 hand-crafted primitives yield zero bundle size bloat.          |
 | **Validation**     | Zod                            | Yup / io-ts              | TypeScript-first schema validation required for AI tool calling.  |
 | **Testing**        | native `node:test`             | Jest / Vitest            | No external dependencies, blazingly fast execution.               |
-| **Scraping**       | Cheerio                        | Puppeteer / jsdom        | Lightweight HTML parsing without headless browser overhead.       |
-| **AI**             | Vercel AI SDK                  | LangChain                | First-class Next.js integration for Edge streaming.               |
+| **Scraping**       | parse5                         | Cheerio / Puppeteer      | Zero-CVE spec-compliant HTML5 parsing without browser overhead.   |
+| **Store / Limits** | Valkey 8 (`ioredis`)           | Upstash-only / Postgres  | Self-hosted distributed replay protection and rate limiting.      |
+| **AI**             | Vercel AI SDK + `@ai-sdk/openai-compatible` | LangChain   | Edge streaming with OpenAI or self-hosted OpenAI-compatible LLMs. |
 | **Crypto**         | Web Crypto API                 | crypto-js                | Native performance and security without NPM vulnerabilities.      |
 | **Bot Protection** | CapJS (PoW)                    | reCAPTCHA / Turnstile    | Privacy-friendly, zero-friction proof-of-work.                    |
 
 ## Documentation Links
 
-- [Development Guide](./docs/development.md)
-- [Architecture Blueprint](./docs/architecture.md)
-- [Security Model](./docs/security.md)
+- [Initial Tech Stack ADR](./docs/ADR/0001-initial-tech-stack.md)
 
 ## License & Disclaimer
 
