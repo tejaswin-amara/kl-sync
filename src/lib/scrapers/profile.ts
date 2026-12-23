@@ -1,5 +1,18 @@
-import * as cheerio from 'cheerio';
-import type { Element, AnyNode } from 'domhandler';
+import {
+  parseHtml,
+  getTagName,
+  getAttr,
+  hasClass,
+  getParent,
+  getDescendants,
+  findFirst,
+  getText,
+  getOwnText,
+  findAncestor,
+  findClosest,
+  findPrevSibling,
+  type HtmlElement,
+} from './html-parser';
 import {
   ERP_URL,
   ERP_ENDPOINTS,
@@ -21,24 +34,29 @@ export async function fetchProfileData(session: ScraperSession) {
     throw new Error('Session expired or invalid ERP route.');
 
   const tabUrls = new Map<string, string>();
-  const $ = cheerio.load(html);
+  const doc = parseHtml(html);
 
-  $('a').each((_i: number, a: Element) => {
-    const href = $(a).attr('href');
-    const text = $(a).text().trim();
+  const isTabContainer = (el: HtmlElement): boolean =>
+    getTagName(el) === 'li' ||
+    hasClass(el, 'nav') ||
+    hasClass(el, 'tabs') ||
+    hasClass(el, 'ui-tabs-nav') ||
+    hasClass(el, 'tab-pane') ||
+    hasClass(el, 'panel');
+
+  for (const a of getDescendants(doc, (el) => getTagName(el) === 'a')) {
+    const href = getAttr(a, 'href');
+    const text = getText(a).trim();
     if (
       href &&
       href.includes('index.php?r=') &&
       !href.includes('viewprofileindi')
     ) {
-      if (
-        $(a).parents('li, .nav, .tabs, .ui-tabs-nav, .tab-pane, .panel')
-          .length > 0
-      ) {
+      if (findAncestor(a, isTabContainer)) {
         tabUrls.set(href, text || 'Unknown Tab');
       }
     }
-  });
+  }
 
   const scriptRegex1 =
     /'([^']+)'\s*:\s*\{\s*'ajax'\s*:\s*'(\/index\.php\?r=[^']+)'/gi;
@@ -73,7 +91,7 @@ export async function fetchProfileData(session: ScraperSession) {
       batch.map(async ([url, name]) => {
         try {
           const tabRes = await fetchWithJar(
-            `https://newerp.kluniversity.in${url}`,
+            new URL(url, ERP_URL).href,
             jar,
             {
               method: 'GET',
@@ -101,8 +119,8 @@ export async function fetchProfileData(session: ScraperSession) {
 
 function parseProfileData(pages: { name: string; html: string }[]) {
   const mainHtml = pages[0].html;
-  const $main = cheerio.load(mainHtml);
-  const text = $main.text();
+  const mainDoc = parseHtml(mainHtml);
+  const text = getText(mainDoc);
 
   const data: Record<string, unknown> = {
     name: '',
@@ -111,22 +129,20 @@ function parseProfileData(pages: { name: string; html: string }[]) {
     success: true,
   };
 
-  const profileBg = $main('.profile_bg');
-  const nameEl = profileBg
-    .find('h4')
-    .filter(
-      (_i: number, el: Element) => !$main(el).text().includes('Student Profile')
+  const profileBg = findFirst(mainDoc, (el) => hasClass(el, 'profile_bg'));
+  let name = '';
+  if (profileBg) {
+    const nameEls = getDescendants(
+      profileBg,
+      (el) =>
+        getTagName(el) === 'h4' && !getText(el).includes('Student Profile')
     );
-  let name =
-    nameEl.text().trim() ||
-    profileBg
-      .contents()
-      .filter(
-        (_i: number, el: AnyNode) =>
-          (el as unknown as { type?: string }).type === 'text'
-      )
-      .text()
-      .trim();
+    name =
+      nameEls
+        .map((el) => getText(el))
+        .join('')
+        .trim() || getOwnText(profileBg).trim();
+  }
 
   if (!name || name.length < 3) {
     const welcomeMatch = text.match(
@@ -139,8 +155,8 @@ function parseProfileData(pages: { name: string; html: string }[]) {
   const uidMatch = text.match(/University\s*ID\s*[:\s]*(\d+)/i);
   if (uidMatch) data.universityId = uidMatch[1];
 
-  $main('img').each((_i: number, img: Element) => {
-    const src = $main(img).attr('src');
+  for (const img of getDescendants(mainDoc, (el) => getTagName(el) === 'img')) {
+    const src = getAttr(img, 'src');
     if (src) {
       const lowerSrc = src.toLowerCase();
       if (
@@ -148,7 +164,7 @@ function parseProfileData(pages: { name: string; html: string }[]) {
         lowerSrc.includes('logo') ||
         lowerSrc.includes('captcha')
       )
-        return;
+        continue;
 
       const uid = (data.universityId as string) || '';
       if (
@@ -159,7 +175,7 @@ function parseProfileData(pages: { name: string; html: string }[]) {
         data.photoUrl = src;
       }
     }
-  });
+  }
   if (!data.photoUrl) {
     const imgMatch = mainHtml.match(
       /<img[^>]*src=["']([^"']*(?:studentphotos|profile|uploads|data:\s*image)[^"']*)["']/i
@@ -174,32 +190,45 @@ function parseProfileData(pages: { name: string; html: string }[]) {
   }
 
   const extendedDetails: Record<string, unknown> = {};
+  const isHeading = (el: HtmlElement): boolean => {
+    const tag = getTagName(el);
+    return (
+      tag === 'h1' ||
+      tag === 'h2' ||
+      tag === 'h3' ||
+      tag === 'h4' ||
+      tag === 'h5' ||
+      tag === 'h6' ||
+      tag === 'legend' ||
+      hasClass(el, 'panel-heading')
+    );
+  };
 
   pages.forEach((page, pageIdx) => {
-    const $ = cheerio.load(page.html);
+    const doc = parseHtml(page.html);
+    const tables = getDescendants(doc, (el) => getTagName(el) === 'table');
 
-    $('table').each((_i: number, table: Element) => {
-      const $table = $(table);
-      const rows = $table.find('tr');
+    tables.forEach((table, tableIdx) => {
+      const rows = getDescendants(table, (el) => getTagName(el) === 'tr');
       if (rows.length < 2) return;
 
       let maxCells = 0;
       let headerRowIdx = 0;
       let potentialHeaders: string[] = [];
 
-      rows.slice(0, 3).each((idx: number, row: Element) => {
-        const cells = $(row).find('th, td');
+      rows.slice(0, 3).forEach((row, idx) => {
+        const cells = getDescendants(row, (el) => {
+          const tag = getTagName(el);
+          return tag === 'th' || tag === 'td';
+        });
         if (cells.length > maxCells) {
           maxCells = cells.length;
           headerRowIdx = idx;
-          potentialHeaders = cells
-            .map((_: number, el: Element) =>
-              $(el)
-                .text()
-                .trim()
-                .replace(/[\r\n]+/g, ' ')
-            )
-            .get();
+          potentialHeaders = cells.map((el) =>
+            getText(el)
+              .trim()
+              .replace(/[\r\n]+/g, ' ')
+          );
         }
       });
 
@@ -217,25 +246,34 @@ function parseProfileData(pages: { name: string; html: string }[]) {
       let tableName =
         page.name && page.name !== 'Unknown Tab'
           ? page.name
-          : `table${pageIdx}_${_i + 1}`;
-      const prevHeading = $table
-        .prevAll('h1, h2, h3, h4, h5, h6, legend, .panel-heading')
-        .first()
-        .text()
-        .trim();
-      const parentHeading = $table
-        .parent()
-        .prevAll('h1, h2, h3, h4, h5, h6, legend, .panel-heading')
-        .first()
-        .text()
-        .trim();
+          : `table${pageIdx}_${tableIdx + 1}`;
+      const prevHeadingEl = findPrevSibling(table, isHeading);
+      const prevHeading = prevHeadingEl ? getText(prevHeadingEl).trim() : '';
+      const tableParent = getParent(table);
+      const parentHeadingEl = tableParent
+        ? findPrevSibling(tableParent, isHeading)
+        : null;
+      const parentHeading = parentHeadingEl
+        ? getText(parentHeadingEl).trim()
+        : '';
 
       let tabLinkName = '';
-      const tabPaneId = $table
-        .closest('.tab-pane, [id^="tab"], [id^="yt"]')
-        .attr('id');
+      const tabPane = findClosest(table, (el) => {
+        if (hasClass(el, 'tab-pane')) return true;
+        const id = getAttr(el, 'id');
+        return Boolean(id && (id.startsWith('tab') || id.startsWith('yt')));
+      });
+      const tabPaneId = tabPane ? getAttr(tabPane, 'id') : undefined;
       if (tabPaneId) {
-        tabLinkName = $main(`a[href="#${tabPaneId}"]`).text().trim();
+        const targetHref = `#${tabPaneId}`;
+        const matchingLinks = getDescendants(
+          mainDoc,
+          (el) => getTagName(el) === 'a' && getAttr(el, 'href') === targetHref
+        );
+        tabLinkName = matchingLinks
+          .map((el) => getText(el))
+          .join('')
+          .trim();
       }
 
       if (tabLinkName) {
@@ -252,36 +290,37 @@ function parseProfileData(pages: { name: string; html: string }[]) {
         parentHeading.length < 50
       ) {
         tableName = parentHeading;
-      } else if (_i > 0 && page.name && page.name !== 'Unknown Tab') {
-        tableName = `${page.name} ${_i + 1}`;
+      } else if (tableIdx > 0 && page.name && page.name !== 'Unknown Tab') {
+        tableName = `${page.name} ${tableIdx + 1}`;
       }
 
       const cleanKey = tableName.replace(/[^a-zA-Z0-9\s]/g, '');
-      const finalKey = cleanKey || `section${pageIdx}_${_i + 1}`;
+      const finalKey = cleanKey || `section${pageIdx}_${tableIdx + 1}`;
 
       if (!hasColons) {
         const headers = potentialHeaders;
         if (headers.filter((h: string) => h).length > 0) {
           const tableData: unknown[] = [];
-          rows.slice(headerRowIdx + 1).each((_k: number, row: Element) => {
-            const cells = $(row)
-              .find('td')
-              .map((_l: number, el: Element) => {
-                const $el = $(el);
-                const link = $el.find('a').first();
-                if (link.length > 0 && link.attr('href')) {
-                  let href = link.attr('href') || '';
-                  if (href.startsWith('/'))
-                    href = `https://newerp.kluniversity.in${href}`;
-                  return {
-                    type: 'link',
-                    text: $el.text().trim() || 'Link',
-                    url: href,
-                  };
+          rows.slice(headerRowIdx + 1).forEach((row) => {
+            const cells = getDescendants(
+              row,
+              (el) => getTagName(el) === 'td'
+            ).map((el) => {
+              const link = findFirst(el, (node) => getTagName(node) === 'a');
+              const rawHref = link ? getAttr(link, 'href') : undefined;
+              if (link && rawHref) {
+                let href = rawHref;
+                if (href.startsWith('/') && !href.startsWith('//')) {
+                  href = new URL(href, ERP_URL).href;
                 }
-                return $el.text().trim();
-              })
-              .get();
+                return {
+                  type: 'link',
+                  text: getText(el).trim() || 'Link',
+                  url: href,
+                };
+              }
+              return getText(el).trim();
+            });
             if (cells.length > 0) {
               const rowObj: Record<string, unknown> = {};
               headers.forEach((h: string, idx: number) => {
@@ -299,12 +338,11 @@ function parseProfileData(pages: { name: string; html: string }[]) {
         }
       } else {
         if (pageIdx === 0) {
-          const cells = $table.find('td');
+          const cells = getDescendants(table, (el) => getTagName(el) === 'td');
           for (let i = 0; i < cells.length; i += 2) {
             if (i + 1 < cells.length) {
-              let label = $(cells[i]).text().trim();
-              const value = $(cells[i + 1])
-                .text()
+              let label = getText(cells[i]).trim();
+              const value = getText(cells[i + 1])
                 .trim()
                 .replace(/^:\s*/, '')
                 .trim();

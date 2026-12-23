@@ -1,4 +1,14 @@
-import * as cheerio from 'cheerio';
+import {
+  parseHtml,
+  getTagName,
+  getAttr,
+  hasAttr,
+  hasClass,
+  getDescendants,
+  findFirst,
+  getText,
+  type HtmlDocument,
+} from './html-parser';
 import { registerCourseTitles } from '../course-utils';
 import {
   ERP_URL,
@@ -29,9 +39,13 @@ export async function getCaptcha(options?: {
     const signal = options?.signal || AbortSignal.timeout(8000);
     const loginRes = await fetchWithJar(LOGIN_URL, jar, { signal });
     const html = await loginRes.text();
-    const $ = cheerio.load(html);
+    const doc = parseHtml(html);
 
-    let csrfToken = ($('input[name="_csrf"]').val() as string) || '';
+    const csrfEl = findFirst(
+      doc,
+      (el) => getTagName(el) === 'input' && getAttr(el, 'name') === '_csrf'
+    );
+    let csrfToken = (csrfEl ? getAttr(csrfEl, 'value') : '') || '';
     if (!csrfToken) {
       const csrfMatch = html.match(
         /name=["']_csrf["'][^>]*value=["']([^"']+)["']/i
@@ -44,7 +58,11 @@ export async function getCaptcha(options?: {
       );
     }
 
-    let captchaSrc = $('#loginFormCaptcha-image').attr('src');
+    const captchaEl = findFirst(
+      doc,
+      (el) => getAttr(el, 'id') === 'loginFormCaptcha-image'
+    );
+    let captchaSrc = captchaEl ? getAttr(captchaEl, 'src') : undefined;
     if (!captchaSrc) {
       const m = html.match(/id="loginFormCaptcha-image"[^>]*src="([^"]+)"/);
       if (m) captchaSrc = m[1].replace(/&amp;/g, '&');
@@ -148,17 +166,21 @@ export async function loginAndFetchSemesters(
     /name=["'][^"']*semesterid[^"']*["']/i.test(attendanceHtml);
 
   if (!authenticated) {
-    const $err = cheerio.load(loginText || attendanceHtml);
-    const fieldErrors = $err(
-      '.help-block, .help-block-error, .invalid-feedback, .alert-danger'
+    const errDoc = parseHtml(loginText || attendanceHtml);
+    const fieldErrors = getDescendants(
+      errDoc,
+      (el) =>
+        hasClass(el, 'help-block') ||
+        hasClass(el, 'help-block-error') ||
+        hasClass(el, 'invalid-feedback') ||
+        hasClass(el, 'alert-danger')
     )
-      .map((_i, el) => $err(el).text().trim())
-      .get()
+      .map((el) => getText(el).trim())
       .filter(Boolean);
     const errText = fieldErrors.join(' | ');
-    const $rendered = cheerio.load(loginText || '');
-    $rendered('script, style, noscript').remove();
-    const renderedText = $rendered.text();
+    const renderedText = loginText
+      ? getText(parseHtml(loginText), { stripNoise: true })
+      : '';
     const signal = (errText + ' ' + renderedText).toLowerCase();
     const crashBody = (loginText || '').toLowerCase();
 
@@ -218,26 +240,43 @@ export async function loginAndFetchSemesters(
   );
   const csrfToken = csrfTokenMatch ? csrfTokenMatch[1] : session.csrfToken;
 
-  const $ = cheerio.load(attendanceHtml);
+  const doc = parseHtml(attendanceHtml);
 
-  const academicYears: SemesterOption[] = [];
-  let selectedYearValue = '';
-  $(
-    'select[name="DynamicModel[academicyear]"], select[name="academicyear"], select[name*="[academicyear]"] option'
-  )
-    .first()
-    .parent()
-    .find('option')
-    .each((_i, el) => {
-      const value = $(el).attr('value');
-      const label = $(el).text().trim();
+  const extractSelectOptions = (
+    root: HtmlDocument,
+    fieldName: string
+  ): { options: SemesterOption[]; selectedValue: string } => {
+    const exactDynamic = `DynamicModel[${fieldName}]`;
+    const bracketed = `[${fieldName}]`;
+    const selectEl = findFirst(root, (el) => {
+      if (getTagName(el) !== 'select') return false;
+      const name = getAttr(el, 'name') || '';
+      return (
+        name === exactDynamic || name === fieldName || name.includes(bracketed)
+      );
+    });
+    const options: SemesterOption[] = [];
+    let selectedValue = '';
+    if (!selectEl) return { options, selectedValue };
+
+    for (const opt of getDescendants(
+      selectEl,
+      (el) => getTagName(el) === 'option'
+    )) {
+      const value = getAttr(opt, 'value');
+      const label = getText(opt).trim();
       if (value) {
-        academicYears.push({ value, label });
-        if ($(el).attr('selected')) {
-          selectedYearValue = value;
+        options.push({ value, label });
+        if (hasAttr(opt, 'selected')) {
+          selectedValue = value;
         }
       }
-    });
+    }
+    return { options, selectedValue };
+  };
+
+  const { options: academicYears, selectedValue: selectedYearValue } =
+    extractSelectOptions(doc, 'academicyear');
 
   // Prioritize active academic year ("29" / "2026-2027") if present
   const latestYearIdx = academicYears.findIndex(
@@ -254,24 +293,8 @@ export async function loginAndFetchSemesters(
     }
   }
 
-  const semesters: SemesterOption[] = [];
-  let selectedSemValue = '';
-  $(
-    'select[name="DynamicModel[semesterid]"], select[name="semesterid"], select[name*="[semesterid]"] option'
-  )
-    .first()
-    .parent()
-    .find('option')
-    .each((_i, el) => {
-      const value = $(el).attr('value');
-      const label = $(el).text().trim();
-      if (value) {
-        semesters.push({ value, label });
-        if ($(el).attr('selected')) {
-          selectedSemValue = value;
-        }
-      }
-    });
+  const { options: semesters, selectedValue: selectedSemValue } =
+    extractSelectOptions(doc, 'semesterid');
 
   // Prioritize active semester ("2" / Even Sem / T05) if present
   const activeSemIdx = semesters.findIndex(

@@ -17,11 +17,12 @@
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.125",
+    "@ai-sdk/openai-compatible": "^3.0.111",
     "ai": "^7.0.184",
     "cap-widget": "^0.1.65",
     "capjs-core": "^0.1.21",
-    "cheerio": "^1.2.0",
     "next": "16.5.3",
+    "parse5": "^8.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "^4.6.6"
@@ -35,8 +36,8 @@
     "eslint": "^9",
     "eslint-config-next": "16.5.3",
     "tailwindcss": "^4",
-    "typescript": "^5",
-    "tsx": "4.23.15"
+    "tsx": "4.23.15",
+    "typescript": "^5"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -47,7 +48,6 @@
     },
     "cross-spawn": "^7.1.2",
     "css-what": "^8.1.0",
-    "parse5": "^8.1.1",
     "semver@>=6.0.0 <7.0.0": "^6.3.2",
     "semver@>=7.0.0 <8.0.0": "^7.8.6"
   }
