@@ -11,6 +11,7 @@ export interface RateLimitResult {
 export type StoreMode = 'valkey' | 'upstash' | 'memory' | 'unconfigured';
 
 export interface ValkeyClientLike {
+  status?: string;
   set(
     key: string,
     value: string,
@@ -21,6 +22,8 @@ export interface ValkeyClientLike {
   getdel(key: string): Promise<string | null>;
   disconnect(): void;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
+  once?(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
 const STORE_TIMEOUT_MS = 1_500;
@@ -38,10 +41,22 @@ function getValkeyUrl(): string | undefined {
 }
 
 function getUpstashConfig(): { url: string; token: string } | null {
-  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  const url = (
+    process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL
+  )?.trim();
+  const token = (
+    process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN
+  )?.trim();
   if (!url || !token) return null;
   return { url, token };
+}
+
+function shouldPreferUpstashRest(): boolean {
+  return Boolean(
+    !testClientOverride &&
+      !process.env.VALKEY_URL?.trim() &&
+      getUpstashConfig()
+  );
 }
 
 export function hasDistributedStore(): boolean {
@@ -49,8 +64,9 @@ export function hasDistributedStore(): boolean {
 }
 
 export function getStoreMode(): StoreMode {
-  if (testClientOverride || getValkeyUrl()) return 'valkey';
+  if (testClientOverride || process.env.VALKEY_URL?.trim()) return 'valkey';
   if (getUpstashConfig()) return 'upstash';
+  if (getValkeyUrl()) return 'valkey';
   if (process.env.NODE_ENV !== 'production' || isLocalE2ETestMode()) {
     return 'memory';
   }
@@ -59,6 +75,7 @@ export function getStoreMode(): StoreMode {
 
 function getValkeyClient(): ValkeyClientLike | null {
   if (testClientOverride) return testClientOverride;
+  if (shouldPreferUpstashRest()) return null;
   const url = getValkeyUrl();
   if (!url) return null;
 
@@ -75,6 +92,7 @@ function getValkeyClient(): ValkeyClientLike | null {
   }
 
   const client = new Redis(url, {
+    protocol: 2,
     enableOfflineQueue: false,
     connectTimeout: STORE_TIMEOUT_MS,
     commandTimeout: STORE_TIMEOUT_MS,
@@ -89,6 +107,23 @@ function getValkeyClient(): ValkeyClientLike | null {
   valkeyClient = client as unknown as ValkeyClientLike;
   activeValkeyUrl = url;
   return valkeyClient;
+}
+
+async function waitForValkeyReady(client: ValkeyClientLike): Promise<boolean> {
+  if (!client.status || client.status === 'ready' || !client.once) return true;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => done(false), STORE_TIMEOUT_MS);
+    const onReady = () => done(true);
+    const onError = () => done(false);
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
+      client.off?.('ready', onReady);
+      client.off?.('error', onError);
+      resolve(ok);
+    };
+    client.once?.('ready', onReady);
+    client.once?.('error', onError);
+  });
 }
 
 function getRateLimiter(
@@ -164,6 +199,7 @@ export async function storeSetNxPx(
 
   if (client) {
     try {
+      if (!(await waitForValkeyReady(client))) return null;
       const result = await client.set(key, value, 'PX', ttl, 'NX');
       return result === 'OK';
     } catch (error) {
@@ -200,6 +236,7 @@ export async function storeGetDel(key: string): Promise<string | null> {
 
   if (client) {
     try {
+      if (!(await waitForValkeyReady(client))) return null;
       const result = await client.getdel(key);
       return typeof result === 'string' ? result : null;
     } catch (error) {
@@ -243,6 +280,7 @@ export async function checkStoreRateLimit(
   const client = getValkeyClient();
   if (client) {
     try {
+      if (!(await waitForValkeyReady(client))) return null;
       const limiter = getRateLimiter(client, safeLimit, safeWindow);
       const res = await limiter.consume(key);
       return {
