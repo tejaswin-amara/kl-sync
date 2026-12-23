@@ -151,12 +151,15 @@ describe('Challenger M3 Suite — AI Chat API Route (/api/ai/chat/route.ts)', ()
 
   // 3. Session Cookie Propagation & Resolution
   test('3.1 Session cookie propagation from request cookies', async () => {
+    const token = await encodeSession({
+      cookies: [{ name: 'PHPSESSID', value: 'demo_sess_123' }],
+      csrfToken: 'demo_csrf_123',
+    });
     const req = new NextRequest('http://localhost/api/ai/chat', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie:
-          'kl_erp_session=b64.eyJjb29raWVzIjpbXSwiY3NyZlRva2VuIjoiZGVtb19jc3JmXzEyMyJ9',
+        Cookie: `kl_erp_session=${token}`,
       },
       body: JSON.stringify({
         messages: [{ role: 'user', content: 'Show fee balance' }],

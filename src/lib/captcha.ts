@@ -1,5 +1,22 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { isDemoModeEnabled } from '@/lib/session';
+import {
+  createHash,
+  createHmac,
+  hkdfSync,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
+import {
+  isDemoModeEnabled,
+  isLocalE2ETestMode,
+  isVercelProduction,
+} from '@/lib/session';
+import {
+  hasCapStandaloneConfig,
+  hasDistributedStore,
+  storeGetDel,
+  storeSetNxPx,
+  verifyCapStandalone,
+} from '@/lib/store';
 
 let devCapSecret: string | null = null;
 
@@ -9,42 +26,33 @@ const memoryNonces = new Map<string, number>();
 const consumedTokensMap = new Map<string, number>();
 const issuedCaptchaSessions = new Map<string, number>();
 
-function hasDistributedStore(): boolean {
-  return Boolean(
-    process.env.UPSTASH_REDIS_REST_URL &&
-      process.env.UPSTASH_REDIS_REST_TOKEN
-  );
-}
-
 function canUseLocalReplayStore(): boolean {
-  return (
-    process.env.NODE_ENV !== 'production' ||
-    process.env.KL_SYNC_E2E_TEST_MODE === 'true'
-  );
+  return process.env.NODE_ENV !== 'production' || isLocalE2ETestMode();
 }
 
 export function getCapSecret(): string {
-  const secret =
-    process.env.CAP_SECRET ||
-    process.env.SESSION_SECRET ||
-    process.env.NEXTAUTH_SECRET;
-
-  if (!secret) {
-    if (process.env.NODE_ENV === 'production') {
-      throw new Error(
-        '[SECURITY FATAL] CAP_SECRET or SESSION_SECRET is required in production.'
-      );
-    }
-    if (!devCapSecret) {
-      devCapSecret = createHash('sha256')
-        .update(Math.random().toString() + Date.now().toString())
-        .digest('hex');
-    }
-    return devCapSecret;
+  const dedicated = process.env.CAP_SECRET;
+  if (dedicated) {
+    if (dedicated.length >= 16) return dedicated;
+    return createHash('sha256').update(dedicated).digest('hex');
   }
 
-  if (secret.length >= 16) return secret;
-  return createHash('sha256').update(secret).digest('hex');
+  const fallback = process.env.SESSION_SECRET || process.env.NEXTAUTH_SECRET;
+  if (fallback) {
+    return Buffer.from(
+      hkdfSync('sha256', fallback, Buffer.alloc(0), 'kl-sync:cap-hmac:v1', 32)
+    ).toString('hex');
+  }
+
+  if (process.env.NODE_ENV === 'production' || isVercelProduction()) {
+    throw new Error(
+      '[SECURITY FATAL] CAP_SECRET or SESSION_SECRET is required in production.'
+    );
+  }
+  if (!devCapSecret) {
+    devCapSecret = randomBytes(32).toString('hex');
+  }
+  return devCapSecret;
 }
 
 function cleanExpired(): void {
@@ -63,39 +71,6 @@ function cleanExpired(): void {
 function sha256Hex(input: string): string {
   return createHash('sha256').update(input).digest('hex');
 }
-
-async function upstashCommand(
-  command: (string | number)[]
-): Promise<unknown> {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return null;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(command),
-    signal: AbortSignal.timeout(1500),
-  });
-
-  if (!response.ok) {
-    throw new Error('Distributed CAPTCHA store request failed.');
-  }
-
-  const data = (await response.json()) as {
-    result?: unknown;
-    error?: string;
-  };
-  if (data.error) {
-    throw new Error('Distributed CAPTCHA store command failed.');
-  }
-
-  return data.result ?? null;
-}
-
 
 /**
  * Registers one upstream ERP image challenge. The cookie's browser Max-Age is
@@ -120,22 +95,14 @@ export async function registerCaptchaSession(
   const key = `cap-session:${sha256Hex(sessionId)}`;
 
   if (hasDistributedStore()) {
-    try {
-      const result = await upstashCommand([
-        'SET',
-        key,
-        '1',
-        'NX',
-        'PX',
-        ttl,
-      ]);
-      return result === 'OK';
-    } catch {
+    const result = await storeSetNxPx(key, '1', ttl);
+    if (result === null) {
       console.warn(
         '[CAPTCHA] Could not register the upstream image challenge; rejecting issuance.'
       );
       return false;
     }
+    return result;
   }
 
   // Per-instance memory is suitable only for tests/local development.
@@ -165,15 +132,8 @@ export async function consumeCaptchaSession(
   const key = `cap-session:${sha256Hex(sessionId)}`;
 
   if (hasDistributedStore()) {
-    try {
-      const result = await upstashCommand(['GETDEL', key]);
-      return result === '1';
-    } catch {
-      console.warn(
-        '[CAPTCHA] Distributed image-challenge consumption failed; rejecting login.'
-      );
-      return false;
-    }
+    const result = await storeGetDel(key);
+    return result === '1';
   }
 
   if (!canUseLocalReplayStore()) return false;
@@ -214,22 +174,14 @@ export async function consumeNonce(
   const key = `cap-nonce:${sha256Hex(signatureHex)}`;
 
   if (hasDistributedStore()) {
-    try {
-      const result = await upstashCommand([
-        'SET',
-        key,
-        '1',
-        'NX',
-        'PX',
-        ttl,
-      ]);
-      return result === 'OK';
-    } catch {
+    const result = await storeSetNxPx(key, '1', ttl);
+    if (result === null) {
       console.warn(
         '[CAPTCHA] Distributed nonce consumption failed; rejecting challenge.'
       );
       return false;
     }
+    return result;
   }
 
   if (!canUseLocalReplayStore()) {
@@ -258,6 +210,10 @@ export async function verifyCaptchaToken(
     (token === 'demo_token' || token === 'demo_csrf_token_123')
   ) {
     return true;
+  }
+
+  if (hasCapStandaloneConfig()) {
+    return verifyCapStandalone(token);
   }
 
   if (!token.startsWith('signed:')) return false;
@@ -327,15 +283,8 @@ export async function verifyCaptchaToken(
     const consumedKey = `cap-consumed:${sha256Hex(tokenPart)}`;
 
     if (hasDistributedStore()) {
-      const result = await upstashCommand([
-        'SET',
-        consumedKey,
-        '1',
-        'NX',
-        'PX',
-        Math.max(1, ttlMs),
-      ]);
-      return result === 'OK';
+      const result = await storeSetNxPx(consumedKey, '1', Math.max(1, ttlMs));
+      return result === true;
     }
 
     // A local Map cannot guarantee single-use verification across production

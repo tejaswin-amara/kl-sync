@@ -229,3 +229,83 @@ test('production CAPTCHA replay protection fails closed without distributed stor
     else env.UPSTASH_REDIS_REST_TOKEN = previousToken;
   }
 });
+
+test('Vercel production fails closed even if KL_SYNC_E2E_TEST_MODE is set', async () => {
+  const prevVercelEnv = env.VERCEL_ENV;
+  const prevNodeEnv = env.NODE_ENV;
+  const prevE2E = env.KL_SYNC_E2E_TEST_MODE;
+  const prevUrl = env.UPSTASH_REDIS_REST_URL;
+  const prevToken = env.UPSTASH_REDIS_REST_TOKEN;
+  try {
+    env.VERCEL_ENV = 'production';
+    env.NODE_ENV = 'production';
+    env.KL_SYNC_E2E_TEST_MODE = 'true';
+    delete env.UPSTASH_REDIS_REST_URL;
+    delete env.UPSTASH_REDIS_REST_TOKEN;
+    assert.equal(
+      await registerCaptchaSession(`vercel-prod-${crypto.randomBytes(6).toString('hex')}`, 10_000),
+      false
+    );
+  } finally {
+    if (prevVercelEnv === undefined) delete env.VERCEL_ENV;
+    else env.VERCEL_ENV = prevVercelEnv;
+    if (prevNodeEnv === undefined) delete env.NODE_ENV;
+    else env.NODE_ENV = prevNodeEnv;
+    if (prevE2E === undefined) delete env.KL_SYNC_E2E_TEST_MODE;
+    else env.KL_SYNC_E2E_TEST_MODE = prevE2E;
+    if (prevUrl === undefined) delete env.UPSTASH_REDIS_REST_URL;
+    else env.UPSTASH_REDIS_REST_URL = prevUrl;
+    if (prevToken === undefined) delete env.UPSTASH_REDIS_REST_TOKEN;
+    else env.UPSTASH_REDIS_REST_TOKEN = prevToken;
+  }
+});
+
+test('getCapSecret derives a domain-separated key from SESSION_SECRET when CAP_SECRET is unset', () => {
+  const prevCap = env.CAP_SECRET;
+  const prevSession = env.SESSION_SECRET;
+  try {
+    delete env.CAP_SECRET;
+    env.SESSION_SECRET = 'shared-session-secret-key-at-least-32-chars!!';
+    const derived = getCapSecret();
+    assert.notEqual(derived, env.SESSION_SECRET);
+    assert.equal(derived.length, 64);
+    assert.equal(getCapSecret(), derived);
+  } finally {
+    if (prevCap === undefined) delete env.CAP_SECRET;
+    else env.CAP_SECRET = prevCap;
+    if (prevSession === undefined) delete env.SESSION_SECRET;
+    else env.SESSION_SECRET = prevSession;
+  }
+});
+
+test('verifyCaptchaToken delegates to Cap Standalone when configured and fails closed on error', async () => {
+  const prevUrl = env.CAP_STANDALONE_URL;
+  const prevKey = env.CAP_SITE_KEY;
+  const prevSecret = env.CAP_SITE_SECRET;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    env.CAP_STANDALONE_URL = 'https://cap.example.test';
+    env.CAP_SITE_KEY = 'sitekey1';
+    env.CAP_SITE_SECRET = 'sitesecret1';
+
+    globalThis.fetch = async (input) => {
+      assert.equal(String(input), 'https://cap.example.test/sitekey1/siteverify');
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    };
+    assert.equal(await verifyCaptchaToken('cap-standalone-token'), true);
+
+    globalThis.fetch = async () => {
+      throw new Error('timeout');
+    };
+    assert.equal(await verifyCaptchaToken('cap-standalone-token'), false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevUrl === undefined) delete env.CAP_STANDALONE_URL;
+    else env.CAP_STANDALONE_URL = prevUrl;
+    if (prevKey === undefined) delete env.CAP_SITE_KEY;
+    else env.CAP_SITE_KEY = prevKey;
+    if (prevSecret === undefined) delete env.CAP_SITE_SECRET;
+    else env.CAP_SITE_SECRET = prevSecret;
+  }
+});

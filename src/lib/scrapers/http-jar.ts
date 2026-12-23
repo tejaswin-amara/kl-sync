@@ -1,5 +1,13 @@
-import * as cheerio from 'cheerio';
-import type { Element } from 'domhandler';
+import {
+  parseHtml,
+  getTagName,
+  getAttr,
+  getChildren,
+  getDescendants,
+  findFirst,
+  getText,
+  type HtmlElement,
+} from './html-parser';
 
 export const ERP_URL = 'https://newerp.kluniversity.in';
 export const LOGIN_URL = `${ERP_URL}/index.php?r=site%2Flogin`;
@@ -214,54 +222,49 @@ export function parseGenericTable(
     }
   }
 
-  const $clean = cheerio.load(html);
-  $clean('script, style, noscript').remove();
-  const cleanHtml = $clean.html() || '';
-
-  if (cleanHtml.trim() === '') {
-    return [];
-  }
-
-  const $ = cheerio.load(cleanHtml);
-  const tables = $('table');
+  const doc = parseHtml(html);
+  const tables = getDescendants(doc, (el) => getTagName(el) === 'table', {
+    skipNoise: true,
+  });
 
   if (tables.length === 0) {
     return [];
   }
 
-  function getDirectRows($table: cheerio.Cheerio<Element>): Element[] {
-    const rows: Element[] = [];
-    $table.children().each((_i: number, child: Element) => {
-      const tag = child.tagName?.toLowerCase();
+  function getDirectRows(table: HtmlElement): HtmlElement[] {
+    const rows: HtmlElement[] = [];
+    for (const child of getChildren(table)) {
+      const tag = getTagName(child);
       if (tag === 'tr') {
         rows.push(child);
       } else if (tag === 'tbody' || tag === 'thead' || tag === 'tfoot') {
-        $(child)
-          .children('tr')
-          .each((_j: number, trChild: Element) => {
-            rows.push(trChild);
-          });
+        for (const trChild of getChildren(
+          child,
+          (el) => getTagName(el) === 'tr'
+        )) {
+          rows.push(trChild);
+        }
       }
-    });
+    }
     return rows;
   }
 
-  function getNodeText($cell: cheerio.Cheerio<Element>): string {
-    const $clone = $cell.clone();
-    $clone.find('script, style, noscript').remove();
-    $clone.find('br').replaceWith('\n');
-    return $clone
-      .text()
+  function getNodeText(cell: HtmlElement): string {
+    return getText(cell, { stripNoise: true, brToNewline: true })
       .split('\n')
       .map((line) => line.replace(/\s+/g, ' ').trim())
       .filter(Boolean)
       .join('\n');
   }
 
-  function getNodeHref($cell: cheerio.Cheerio<Element>): string | null {
-    const a = $cell.find('a[href]').first();
-    if (a.length > 0) {
-      const href = a.attr('href');
+  function getNodeHref(cell: HtmlElement): string | null {
+    const a = findFirst(
+      cell,
+      (el) => getTagName(el) === 'a' && getAttr(el, 'href') !== undefined,
+      { skipNoise: true }
+    );
+    if (a) {
+      const href = getAttr(a, 'href');
       return href ? href.trim() : null;
     }
     return null;
@@ -270,26 +273,23 @@ export function parseGenericTable(
   let bestRows: Record<string, unknown>[] = [];
   let maxColsFound = 0;
 
-  tables.each((_tIdx: number, tableElem: Element) => {
-    const $table = $(tableElem);
-    const allTrs = getDirectRows($table);
+  for (const tableElem of tables) {
+    const allTrs = getDirectRows(tableElem);
 
-    if (allTrs.length === 0) return;
+    if (allTrs.length === 0) continue;
 
     let headers: string[] = [];
     let dataRowStartIndex = 0;
 
-    const firstTr = $(allTrs[0]);
-    const ths = firstTr.children('th');
+    const firstTr = allTrs[0];
+    const ths = getChildren(firstTr, (el) => getTagName(el) === 'th');
     if (ths.length > 0) {
-      headers = ths.map((_i: number, el: Element) => getNodeText($(el))).get();
+      headers = ths.map((el) => getNodeText(el));
       dataRowStartIndex = 1;
     } else {
-      const tds = firstTr.children('td');
+      const tds = getChildren(firstTr, (el) => getTagName(el) === 'td');
       if (tds.length > 0) {
-        headers = tds
-          .map((_i: number, el: Element) => getNodeText($(el)))
-          .get();
+        headers = tds.map((el) => getNodeText(el));
         dataRowStartIndex = 1;
       }
     }
@@ -308,19 +308,20 @@ export function parseGenericTable(
     const currentTableData: Record<string, unknown>[] = [];
 
     for (let i = dataRowStartIndex; i < allTrs.length; i++) {
-      const $row = $(allTrs[i]);
-      const cells = $row.children('td, th');
+      const cells = getChildren(allTrs[i], (el) => {
+        const tag = getTagName(el);
+        return tag === 'td' || tag === 'th';
+      });
 
       if (cells.length === 0) continue;
 
       const rowObj: Record<string, unknown> = {};
       let hasValue = false;
 
-      cells.each((cIdx: number, cellElem: Element) => {
-        const $cell = $(cellElem);
+      cells.forEach((cellElem, cIdx) => {
         const colName = headers[cIdx] || `column_${cIdx + 1}`;
-        const cellText = getNodeText($cell);
-        const href = getNodeHref($cell);
+        const cellText = getNodeText(cellElem);
+        const href = getNodeHref(cellElem);
 
         if (cellText !== '') hasValue = true;
 
@@ -345,7 +346,7 @@ export function parseGenericTable(
       bestRows = currentTableData;
       maxColsFound = headers.length;
     }
-  });
+  }
 
   return bestRows;
 }

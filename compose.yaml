@@ -1,0 +1,77 @@
+services:
+  caddy:
+    image: caddy:2-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      kl-sync:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+
+  valkey:
+    image: valkey/valkey:8-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
+    restart: unless-stopped
+    command:
+      - valkey-server
+      - --requirepass
+      - '${REDIS_PASSWORD:?REDIS_PASSWORD must be set}'
+      - --appendonly
+      - 'yes'
+    environment:
+      REDIS_PASSWORD: '${REDIS_PASSWORD:?REDIS_PASSWORD must be set}'
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$$REDIS_PASSWORD" valkey-cli ping | grep -q PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  kl-sync:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - '3000'
+    environment:
+      NODE_ENV: production
+      KL_SYNC_STANDALONE: 'true'
+      TRUST_PROXY_HEADERS: 'true'
+      REDIS_PASSWORD: '${REDIS_PASSWORD:?REDIS_PASSWORD must be set}'
+      VALKEY_URL: 'redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@valkey:6379'
+      SESSION_SECRET: '${SESSION_SECRET:?SESSION_SECRET must be set}'
+      CAP_SECRET: '${CAP_SECRET:?CAP_SECRET must be set}'
+      CAP_STANDALONE_URL: '${CAP_STANDALONE_URL:-}'
+      CAP_SITE_KEY: '${CAP_SITE_KEY:-}'
+      CAP_SITE_SECRET: '${CAP_SITE_SECRET:-}'
+      OPENAI_API_KEY: '${OPENAI_API_KEY:-}'
+      LLM_BASE_URL: '${LLM_BASE_URL:-}'
+      LLM_API_KEY: '${LLM_API_KEY:-}'
+    depends_on:
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/api/healthz || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  valkey_data:

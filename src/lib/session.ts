@@ -8,21 +8,28 @@ const MAX_SESSION_BYTES = 64 * 1024;
 let devSessionSecret: string | null = null;
 
 function getSecret(): string {
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  if (process.env.NEXTAUTH_SECRET) return process.env.NEXTAUTH_SECRET;
+  const secret = process.env.SESSION_SECRET || process.env.NEXTAUTH_SECRET;
+  const isProd = process.env.NODE_ENV === 'production' || isVercelProduction();
 
-  if (process.env.NODE_ENV === 'production') {
+  if (secret) {
+    if (isProd && secret.length < 32) {
+      throw new Error(
+        '[SECURITY FATAL] SESSION_SECRET must be at least 32 characters in production!'
+      );
+    }
+    return secret;
+  }
+
+  if (isProd) {
     throw new Error(
       '[SECURITY FATAL] SESSION_SECRET environment variable is missing in production!'
     );
   }
 
   if (!devSessionSecret) {
-    devSessionSecret =
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : Math.random().toString(36).slice(2) +
-          Math.random().toString(36).slice(2);
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    devSessionSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     console.warn(
       '[KL-SYNC DEV] Using ephemeral SESSION_SECRET. Sessions will reset on server restart. Set SESSION_SECRET in .env.local to persist.'
     );
@@ -37,7 +44,23 @@ export class SessionDecodeError extends Error {
   }
 }
 
+export function isVercelProduction(): boolean {
+  return process.env.VERCEL_ENV === 'production';
+}
+
+export function isLocalE2ETestMode(): boolean {
+  return (
+    !isVercelProduction() &&
+    process.env.VERCEL !== '1' &&
+    process.env.KL_SYNC_E2E_TEST_MODE === 'true'
+  );
+}
+
 export function isDemoModeEnabled(): boolean {
+  if (isVercelProduction()) return false;
+  if (process.env.NODE_ENV === 'production' && !isLocalE2ETestMode()) {
+    return false;
+  }
   return process.env.KL_SYNC_DEMO_MODE === 'true';
 }
 

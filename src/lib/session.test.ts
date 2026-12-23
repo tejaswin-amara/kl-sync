@@ -100,3 +100,44 @@ test('encodeSession throws in production when SESSION_SECRET is missing', async 
     else process.env.NEXTAUTH_SECRET = origNextAuthSecret;
   }
 });
+
+test('encodeSession throws in production when SESSION_SECRET is shorter than 32 chars', async () => {
+  const origNodeEnv = process.env.NODE_ENV;
+  const origSecret = process.env.SESSION_SECRET;
+  try {
+    process.env.SESSION_SECRET = 'short123';
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+    await assert.rejects(
+      () =>
+        encodeSession({
+          cookies: [{ name: 'PHPSESSID', value: 'val' }],
+          csrfToken: 'csrf',
+        }),
+      (err: Error) => err.message.includes('[SECURITY FATAL]')
+    );
+  } finally {
+    (process.env as Record<string, string | undefined>).NODE_ENV = origNodeEnv;
+    if (origSecret === undefined) delete process.env.SESSION_SECRET;
+    else process.env.SESSION_SECRET = origSecret;
+  }
+});
+
+test('isDemoModeEnabled is strictly false in Vercel production even with bypass flags', async () => {
+  const { isDemoModeEnabled } = await import('./session');
+  const origVercelEnv = process.env.VERCEL_ENV;
+  const origDemo = process.env.KL_SYNC_DEMO_MODE;
+  const origE2E = process.env.KL_SYNC_E2E_TEST_MODE;
+  try {
+    process.env.VERCEL_ENV = 'production';
+    process.env.KL_SYNC_DEMO_MODE = 'true';
+    process.env.KL_SYNC_E2E_TEST_MODE = 'true';
+    assert.equal(isDemoModeEnabled(), false);
+  } finally {
+    if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = origVercelEnv;
+    if (origDemo === undefined) delete process.env.KL_SYNC_DEMO_MODE;
+    else process.env.KL_SYNC_DEMO_MODE = origDemo;
+    if (origE2E === undefined) delete process.env.KL_SYNC_E2E_TEST_MODE;
+    else process.env.KL_SYNC_E2E_TEST_MODE = origE2E;
+  }
+});

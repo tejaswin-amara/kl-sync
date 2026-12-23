@@ -1,4 +1,10 @@
 import { NextRequest } from 'next/server';
+import { isLocalE2ETestMode } from '@/lib/session';
+import { checkStoreRateLimit, type RateLimitResult } from '@/lib/store';
+
+export type { RateLimitResult };
+
+let warnedUntrustedProxy = false;
 
 /**
  * Resolve ERP authentication only from the server-set HttpOnly cookie.
@@ -6,12 +12,6 @@ import { NextRequest } from 'next/server';
  */
 export function resolveSessionToken(request: NextRequest): string | undefined {
   return request.cookies.get('kl_erp_session')?.value;
-}
-
-export interface RateLimitResult {
-  allowed: boolean;
-  remaining: number;
-  resetMs: number;
 }
 
 const MAX_RATE_LIMIT_KEYS = 10_000;
@@ -57,75 +57,27 @@ export function checkRateLimit(
   };
 }
 
-async function checkUpstashRateLimit(
-  key: string,
-  limit: number,
-  windowMs: number
-): Promise<RateLimitResult | null> {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return null;
-
-  const script = `
-    local current = redis.call('INCR', KEYS[1])
-    if current == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
-    local ttl = redis.call('PTTL', KEYS[1])
-    return { current, ttl }
-  `;
-
-  try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(['EVAL', script, '1', key, String(windowMs)]),
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!response.ok) return null;
-    const payload = (await response.json()) as { result?: unknown };
-    const result = Array.isArray(payload.result) ? payload.result : [];
-    const count = Number(result[0]);
-    const ttl = Number(result[1]);
-    if (!Number.isFinite(count) || !Number.isFinite(ttl)) return null;
-    return {
-      allowed: count <= limit,
-      remaining: Math.max(0, limit - count),
-      resetMs: Math.max(1_000, ttl),
-    };
-  } catch (error) {
-    console.warn('[RATE_LIMIT] Distributed limiter unavailable:', error);
-    return null;
-  }
-}
-
 export async function checkRateLimitDistributed(
   key: string,
   limit: number = 60,
   windowMs: number = 60_000
 ): Promise<RateLimitResult> {
-  const distributed = await checkUpstashRateLimit(
-    key,
-    Math.max(1, Math.floor(limit)),
-    Math.max(1_000, Math.floor(windowMs))
-  );
+  const safeLimit = Math.max(1, Math.floor(limit));
+  const safeWindow = Math.max(1_000, Math.floor(windowMs));
+  const distributed = await checkStoreRateLimit(key, safeLimit, safeWindow);
   if (distributed) return distributed;
 
   // In production, an unavailable Redis limiter must not silently downgrade
   // brute-force protection to per-instance memory on a serverless platform.
-  if (
-    process.env.NODE_ENV === 'production' &&
-    process.env.KL_SYNC_E2E_TEST_MODE !== 'true'
-  ) {
+  if (process.env.NODE_ENV === 'production' && !isLocalE2ETestMode()) {
     return {
       allowed: false,
       remaining: 0,
-      resetMs: Math.max(1_000, Math.floor(windowMs)),
+      resetMs: safeWindow,
     };
   }
 
-  return checkRateLimit(key, limit, windowMs);
+  return checkRateLimit(key, safeLimit, safeWindow);
 }
 
 export function getClientIP(request: NextRequest): string {
@@ -138,6 +90,11 @@ export function getClientIP(request: NextRequest): string {
     if (xff) return xff.split(',')[0].trim().slice(0, 128) || 'unknown';
     const realIp = request.headers.get('x-real-ip');
     if (realIp) return realIp.trim().slice(0, 128) || 'unknown';
+  } else if (process.env.NODE_ENV === 'production' && !warnedUntrustedProxy) {
+    warnedUntrustedProxy = true;
+    console.warn(
+      '[RATE_LIMIT] TRUST_PROXY_HEADERS is not enabled in self-hosted production; all clients share key "unknown".'
+    );
   }
 
   return 'unknown';

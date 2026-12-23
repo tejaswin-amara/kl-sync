@@ -75,9 +75,14 @@ test('POST /api/erp-proxy/attendance returns 502 Bad Gateway when upstream fetch
     const json = await res.json();
     assert.strictEqual(json.success, false);
     assert.strictEqual(json.error, 'ERP Bad Gateway');
+    assert.strictEqual(
+      json.details,
+      'The ERP service could not complete the request. Please try again later.'
+    );
     assert.ok(
-      json.details.includes('ECONNREFUSED'),
-      'Details should include underlying error message'
+      !json.details.includes('ECONNREFUSED') &&
+        !json.details.includes('103.159.204.14'),
+      '502 details must not leak internal upstream error text or IP addresses'
     );
   } finally {
     globalThis.fetch = originalFetch;

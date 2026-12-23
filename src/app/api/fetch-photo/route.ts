@@ -1,6 +1,7 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { decodeSession, isDemoModeEnabled, isDemoSession } from '@/lib/session';
 import { ERPRateLimitError, ERP_URL, fetchWithJar } from '@/lib/scraper';
+import { resolveSessionToken } from '@/lib/request-utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,8 +12,10 @@ const ALLOWED_IMAGE_TYPES = new Set([
   'image/gif',
 ]);
 
-export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url);
+export async function GET(request: NextRequest | Request) {
+  const nextRequest =
+    request instanceof NextRequest ? request : new NextRequest(request);
+  const { searchParams } = nextRequest.nextUrl;
   const id = searchParams.get('id');
   const path = searchParams.get('path');
   if (!id && !path)
@@ -29,9 +32,7 @@ export async function GET(request: Request) {
     return new NextResponse('Invalid path', { status: 400 });
   }
 
-  const cookieHeader = request.headers.get('cookie') || '';
-  const rawSession =
-    cookieHeader.match(/(?:^|;\s*)kl_erp_session=([^;]+)/)?.[1];
+  const rawSession = resolveSessionToken(nextRequest);
   const demoMode = isDemoModeEnabled();
   if (!rawSession) return new NextResponse('Unauthorized', { status: 401 });
 

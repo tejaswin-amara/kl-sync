@@ -32,7 +32,11 @@ async function handleChallenge(request: NextRequest) {
     const challenge = await generateChallenge(getCapSecret(), {
       scope: 'login',
       expiresMs: CAPTCHA_CHALLENGE_TTL_MS,
-      instrumentation: true,
+      // capjs-core instrumentation requires new Function()/eval() inside a srcdoc
+      // iframe, which is blocked by strict nonce CSP without 'unsafe-eval'.
+      // Proof-of-work, signed tokens, atomic consumeNonce, and ERP image CAPTCHA
+      // remain fully enforced.
+      instrumentation: false,
     });
 
     return NextResponse.json(challenge, {
