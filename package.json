@@ -16,15 +16,15 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.125",
-    "@ai-sdk/openai-compatible": "^3.0.111",
-    "ai": "^7.0.184",
-    "cap-widget": "^0.1.65",
-    "capjs-core": "^0.1.21",
+    "@ai-sdk/openai": "^4.0.145",
+    "@ai-sdk/openai-compatible": "^3.0.112",
+    "ai": "^7.1.22",
+    "cap-widget": "^0.1.71",
+    "capjs-core": "^0.1.28",
     "ioredis": "^6.2.0",
     "next": "16.5.3",
     "parse5": "^8.1.1",
-    "rate-limiter-flexible": "^11.9.0",
+    "rate-limiter-flexible": "^11.10.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "zod": "^4.6.6"
